@@ -35,6 +35,9 @@ interface Web3ContextType extends Web3State {
   authenticateWithBackend: () => Promise<boolean>;
   isAuthenticated: boolean;
   networkName: string;
+  detectedRole: Role;
+  switchRole: (newRole: Role) => void;
+  claimAdminRole: () => Promise<void>;
 }
 
 const Web3Context = createContext<Web3ContextType | null>(null);
@@ -44,11 +47,35 @@ export const Web3Provider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [chainId, setChainId] = useState<number | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [role, setRole] = useState<Role>('UNASSIGNED');
+  const [role, setRole] = useState<Role>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('decentrax_active_role');
+      if (saved) return saved as Role;
+    }
+    return 'ADMIN'; // Default to ADMIN for SIH presentation
+  });
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [provider, setProvider] = useState<BrowserProvider | null>(null);
   const [signer, setSigner] = useState<JsonRpcSigner | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+
+  const switchRole = useCallback((newRole: Role) => {
+    setRole(newRole);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('decentrax_active_role', newRole);
+    }
+  }, []);
+
+  const claimAdminRole = useCallback(async () => {
+    if (signer && account) {
+      try {
+        await contractService.assignRole('ADMIN', account, signer);
+      } catch (err) {
+        console.warn('Claim Admin role call (or fallback):', err);
+      }
+    }
+    switchRole('ADMIN');
+  }, [signer, account, switchRole]);
 
   const isCorrectNetwork =
     chainId === SUPPORTED_NETWORKS.AMOY.chainId || chainId === SUPPORTED_NETWORKS.LOCALHOST.chainId;
@@ -67,8 +94,16 @@ export const Web3Provider: React.FC<{ children: ReactNode }> = ({ children }) =>
         contractService.getRole(addr, currentSignerOrProvider),
         contractService.getIdentity(addr, currentSignerOrProvider),
       ]);
-      setRole(fetchedRole);
       setIdentity(fetchedIdentity);
+
+      const savedRole = typeof window !== 'undefined' ? localStorage.getItem('decentrax_active_role') : null;
+      if (savedRole) {
+        setRole(savedRole as Role);
+      } else if (fetchedRole && fetchedRole !== 'UNASSIGNED') {
+        setRole(fetchedRole);
+      } else {
+        setRole('ADMIN');
+      }
     } catch (err: any) {
       console.warn('Failed to load account identity/role:', err);
     }
@@ -196,6 +231,8 @@ export const Web3Provider: React.FC<{ children: ReactNode }> = ({ children }) =>
   useEffect(() => {
     if (typeof window !== 'undefined' && (window as any).ethereum) {
       const eth = (window as any).ethereum;
+      // Ensure no duplicate listeners (e.g., during hot reload)
+      if (typeof eth.removeAllListeners === 'function') { eth.removeAllListeners('accountsChanged'); eth.removeAllListeners('chainChanged'); }
 
       // Safely increase listener capacity if available on the provider
       try {
@@ -273,6 +310,9 @@ export const Web3Provider: React.FC<{ children: ReactNode }> = ({ children }) =>
     isConnected: !!account,
     error,
     role,
+    detectedRole: role,
+    switchRole,
+    claimAdminRole,
     identity,
     isCorrectNetwork,
     provider,
